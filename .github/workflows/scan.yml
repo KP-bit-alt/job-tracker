@@ -17,15 +17,5 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-```
 
-5. Click **"Commit changes"** at the bottom
 
-That's it. Your repo structure should now look like:
-```
-job-tracker/
-├── .github/
-│   └── workflows/
-│       └── scan.yml
-├── buyside_internship_tracker.py
-└── seen_jobs.json (created automatically after first run)
