@@ -18,6 +18,7 @@ For non-Greenhouse firms, you'll need requests + BeautifulSoup or selenium.
 
 import requests
 import json
+import os
 from datetime import datetime
 
 # =============================================================================
@@ -1095,9 +1096,12 @@ EVENT_AGGREGATORS = {
 def check_for_events(url, firm_name):
     """
     Scan a firm's careers/events page for event-related keywords.
+    Only flags events if London-related terms are also present.
     Returns list of detected event mentions.
     """
     from bs4 import BeautifulSoup
+    
+    LONDON_TERMS = ["london", "emea", "united kingdom", "uk office", "europe"]
     
     try:
         headers = {"User-Agent": "Mozilla/5.0"}
@@ -1108,12 +1112,14 @@ def check_for_events(url, firm_name):
         text = soup.get_text().lower()
         
         found_events = [kw for kw in EVENT_KEYWORDS if kw in text]
+        london_present = any(term in text for term in LONDON_TERMS)
         
-        if found_events:
+        if found_events and london_present:
             return {
                 "firm": firm_name,
                 "url": url,
                 "events_detected": found_events,
+                "location_confirmed": "London/EMEA",
                 "checked_at": datetime.now().isoformat(),
             }
         return None
@@ -1180,9 +1186,9 @@ def check_greenhouse_jobs(board_token, firm_name, keywords):
             title = job.get("title", "").lower()
             location = job.get("location", {}).get("name", "").lower()
             
-            # Filter by keywords and London location
+            # Filter by keywords and London/EMEA location
             keyword_match = any(kw in title for kw in keywords)
-            london_match = "london" in location or "emea" in location or "uk" in location
+            london_match = any(term in location for term in ["london", "emea", "uk", "united kingdom", "europe"])
             
             if keyword_match and london_match:
                 matching_jobs.append({
@@ -1206,8 +1212,11 @@ def check_generic_careers_page(url, firm_name, keywords):
     Scrape a generic careers page for keyword matches.
     Use this for firms without Greenhouse API.
     For JS-heavy pages (Workday, custom portals), use selenium instead.
+    Only flags results if London-related terms are also present on the page.
     """
     from bs4 import BeautifulSoup
+    
+    LONDON_TERMS = ["london", "emea", "united kingdom", "uk office", "europe"]
     
     try:
         headers = {"User-Agent": "Mozilla/5.0"}
@@ -1217,14 +1226,16 @@ def check_generic_careers_page(url, firm_name, keywords):
         soup = BeautifulSoup(response.text, "html.parser")
         text = soup.get_text().lower()
         
-        # Simple keyword detection
-        matches = [kw for kw in keywords if kw in text]
+        # Must match both role keywords AND London location
+        role_matches = [kw for kw in keywords if kw in text]
+        london_present = any(term in text for term in LONDON_TERMS)
         
-        if matches:
+        if role_matches and london_present:
             return {
                 "firm": firm_name,
                 "url": url,
-                "keywords_found": matches,
+                "keywords_found": role_matches,
+                "location_confirmed": "London/EMEA",
                 "checked_at": datetime.now().isoformat(),
             }
         return None
@@ -1402,27 +1413,68 @@ if __name__ == "__main__":
         for event in events:
             print(f"  -> {event['firm']}: {event['events_detected']}")
     
-    # 3. Send notifications for new jobs OR events
-    all_notifications = []
-    if new:
-        all_notifications.append(f"NEW JOBS: {len(new)} postings found")
-        for job in new:
-            all_notifications.append(f"  {job.get('firm', 'Unknown')}: {job.get('title', 'Check URL')}")
-    if events:
-        all_notifications.append(f"EVENTS: {len(events)} firms with events")
-        for event in events:
-            all_notifications.append(f"  {event['firm']}: {', '.join(event['events_detected'][:3])}")
+    # 3. Build daily report
+    report_lines = []
+    report_lines.append(f"🔍 BUY-SIDE TRACKER | {datetime.now().strftime('%d %b %Y')}")
+    report_lines.append("")
     
-    if all_notifications:
-        message = "\n".join(all_notifications)
-        print(f"\n{'='*60}")
-        print("NOTIFICATION SUMMARY:")
-        print(message)
-        print(f"{'='*60}")
-        
-        # Uncomment to enable notifications:
-        # send_telegram_notification(
-        #     bot_token="YOUR_BOT_TOKEN",
-        #     chat_id="YOUR_CHAT_ID",
-        #     message=message
-        # )
+    if new:
+        report_lines.append(f"📋 NEW ROLES ({len(new)}):")
+        for job in new:
+            firm = job.get('firm', 'Unknown')
+            title = job.get('title', 'Check URL')
+            url = job.get('url', job.get('careers_url', ''))
+            location = job.get('location', job.get('location_confirmed', ''))
+            if url:
+                report_lines.append(f"  • {firm}: {title} [{location}]")
+                report_lines.append(f"    → {url}")
+            else:
+                report_lines.append(f"  • {firm}: {title} [{location}]")
+        report_lines.append("")
+    
+    if events:
+        report_lines.append(f"📅 EVENTS ({len(events)}):")
+        for event in events:
+            firm = event.get('firm', 'Unknown')
+            detected = event.get('events_detected', [])
+            url = event.get('url', '')
+            report_lines.append(f"  • {firm}: {', '.join(detected[:3])}")
+            if url:
+                report_lines.append(f"    → {url}")
+        report_lines.append("")
+    
+    if not new and not events:
+        report_lines.append("No new roles or events detected today.")
+    
+    # Also list firms checked (summary)
+    report_lines.append(f"✅ Scanned {len(FIRMS)} firms and {len(FIRMS_WITH_EVENTS)} event pages.")
+    
+    report = "\n".join(report_lines)
+    
+    # Print to console / GitHub Actions log
+    print(f"\n{'='*60}")
+    print(report)
+    print(f"{'='*60}")
+    
+    # Save report to file
+    report_filename = f"report_{datetime.now().strftime('%Y%m%d')}.txt"
+    with open(report_filename, "w") as f:
+        f.write(report)
+    print(f"\nReport saved to {report_filename}")
+    
+    # Send Telegram notification (reads credentials from environment variables)
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    
+    if bot_token and chat_id:
+        # Telegram has a 4096 char limit per message
+        if len(report) > 4000:
+            # Split into chunks
+            chunks = [report[i:i+4000] for i in range(0, len(report), 4000)]
+            for chunk in chunks:
+                send_telegram_notification(bot_token, chat_id, chunk)
+        else:
+            send_telegram_notification(bot_token, chat_id, report)
+        print("Telegram notification sent.")
+    else:
+        print("Telegram not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID environment variables.")
